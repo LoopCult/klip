@@ -1,0 +1,213 @@
+#include "../Source/PluginProcessor.h"
+#include "../Source/PluginEditor.h"
+#include <cstdio>
+
+using Proc = std::unique_ptr<KlipProcessor>;
+
+static void setParam (KlipProcessor& p, const char* id, float real)
+{
+    auto* prm = p.apvts.getParameter (id);
+    prm->setValueNotifyingHost (prm->convertTo0to1 (real));
+}
+
+static Proc make (double sr = 48000.0, int bs = 512)
+{
+    auto p = std::make_unique<KlipProcessor>();
+    p->prepareToPlay (sr, bs);
+    return p;
+}
+
+// runs `total` samples of gen(t) through the plugin, returns the output of channel 0
+static std::vector<float> run (KlipProcessor& p, int total, const std::function<float (long)>& gen, int bs = 512)
+{
+    std::vector<float> out;
+    juce::AudioBuffer<float> buf (2, bs);
+    juce::MidiBuffer midi;
+    long t = 0;
+    for (int done = 0; done < total; done += bs)
+    {
+        for (int i = 0; i < bs; ++i, ++t) { buf.setSample (0, i, gen (t)); buf.setSample (1, i, gen (t)); }
+        p.processBlock (buf, midi);
+        for (int i = 0; i < bs; ++i) out.push_back (buf.getSample (0, i));
+    }
+    return out;
+}
+
+static float peakOf (const std::vector<float>& v, size_t from = 2000)
+{
+    float pk = 0.0f;
+    for (size_t i = from; i < v.size(); ++i) pk = juce::jmax (pk, std::abs (v[i]));
+    return pk;
+}
+
+// the latency changes inside processBlock, so let one silent block pass before asking for it
+static int latencyAfterWarmup (KlipProcessor& p)
+{
+    juce::AudioBuffer<float> b (2, 512); b.clear();
+    juce::MidiBuffer m;
+    p.processBlock (b, m);
+    return p.getLatencySamples();
+}
+
+static int fails = 0;
+static void check (bool ok, const juce::String& what) { std::printf ("%s  %s\n", ok ? "ok  " : "FAIL", what.toRawUTF8()); if (! ok) ++fails; }
+
+static float sine (long t, float amp, double hz = 110.0) { return amp * (float) std::sin (2.0 * juce::MathConstants<double>::pi * hz * (double) t / 48000.0); }
+
+static int snapshot (const juce::File& file, int width, int view = 2)
+{
+    auto p = make();
+    setParam (*p, "gainIn", 9.0f); setParam (*p, "ceiling", -6.0f); setParam (*p, "type", 1); setParam (*p, "view", (float) view);
+    long t0 = 0;
+    auto gen = [&t0] (long t) { return sine (t + t0, 0.55f, 55.0) + sine (t + t0, 0.2f, 110.0); };
+    run (*p, 48000 * 10, gen); t0 += 48000 * 10;
+    std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
+    ed->setVisible (true);
+    if (width > 0) ed->setSize (width, juce::roundToInt ((float) width * 462.0f / 860.0f));
+    for (int i = 0; i < 4; ++i) { run (*p, 2048, gen); t0 += 2048; static_cast<KlipEditor*> (ed.get())->refreshForTest(); }
+    auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 2.0f);
+    juce::FileOutputStream os (file);
+    os.setPosition (0); os.truncate();
+    const bool ok = os.openedOk() && juce::PNGImageFormat().writeImageToStream (img, os);
+    std::printf ("snapshot %s: %s (%d x %d)\n", file.getFullPathName().toRawUTF8(), ok ? "written" : "FAILED", img.getWidth(), img.getHeight());
+    ed.reset();
+    return ok ? 0 : 1;
+}
+
+int main (int argc, char** argv)
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    if (argc > 2 && juce::String (argv[1]) == "--snapshot")
+        return snapshot (juce::File (argv[2]), argc > 3 ? juce::String (argv[3]).getIntValue() : 0, argc > 4 ? juce::String (argv[4]).getIntValue() : 2);
+
+    const char* names[6] = { "Hard", "Tanh", "Atan", "Cubic", "Sine", "Fold" };
+
+    // 1. every curve keeps the output under the ceiling (oversampling off), and nothing above ceiling gets through
+    for (int type = 0; type < 6; ++type)
+    {
+        auto p = make();
+        setParam (*p, "os", 0); setParam (*p, "type", (float) type);
+        setParam (*p, "gainIn", 12.0f); setParam (*p, "ceiling", -6.0f);
+        const auto out = run (*p, 48000, [] (long t) { return sine (t, 0.9f); });
+        const float pk = peakOf (out), lim = std::pow (10.0f, -6.0f / 20.0f);
+        check (pk <= lim * 1.001f && pk > lim * 0.6f, juce::String (names[type]) + ": peak stays at or under the ceiling (" + juce::String (pk, 3) + " vs " + juce::String (lim, 3) + ")");
+    }
+
+    // 2. below the ceiling every curve is transparent
+    for (int type = 0; type < 6; ++type)
+    {
+        auto p = make();
+        setParam (*p, "os", 0); setParam (*p, "type", (float) type); setParam (*p, "ceiling", 0.0f);
+        const auto out = run (*p, 24000, [] (long t) { return sine (t, 0.03f); });
+        check (std::abs (peakOf (out) - 0.03f) < 0.0006f, juce::String (names[type]) + ": quiet signal is untouched");
+    }
+
+    // 3. oversampled output stays close to the ceiling; latency is reported and the dry path is aligned
+    for (int os = 1; os <= 3; ++os)
+    {
+        auto p = make();
+        setParam (*p, "os", (float) os); setParam (*p, "type", 0);
+        setParam (*p, "gainIn", 12.0f); setParam (*p, "ceiling", -6.0f);
+        const auto out = run (*p, 48000, [] (long t) { return sine (t, 0.9f); });
+        const float pk = peakOf (out, 6000), lim = std::pow (10.0f, -6.0f / 20.0f);
+        check (pk < lim * 1.3f && pk > lim * 0.9f, juce::String ("oversampling ") + juce::String (1 << os) + "x: peak near the ceiling (" + juce::String (pk, 3) + ")");
+
+        auto q = make();
+        setParam (*q, "os", (float) os); setParam (*q, "mix", 0.0f); setParam (*q, "gainIn", 0.0f);
+        const int lat = latencyAfterWarmup (*q);
+        const auto dry = run (*q, 24000, [] (long t) { return sine (t, 0.3f); });
+        float err = 0.0f;
+        for (size_t i = 4000; i < dry.size(); ++i) err = juce::jmax (err, std::abs (dry[i] - sine ((long) i - lat, 0.3f)));
+        check (lat > 0 && err < 0.002f, juce::String ("oversampling ") + juce::String (1 << os) + "x: latency " + juce::String (lat) + ", mix 0 equals delayed input");
+    }
+
+    // 4. link: output follows the input in the other direction (quiet signal comes out unchanged)
+    {
+        auto p = make();
+        setParam (*p, "os", 0); setParam (*p, "type", 3); setParam (*p, "ceiling", 0.0f);
+        setParam (*p, "gainIn", 6.0f); setParam (*p, "link", 1.0f);
+        const auto out = run (*p, 24000, [] (long t) { return sine (t, 0.1f); });
+        check (std::abs (peakOf (out, 6000) - 0.1f) < 0.003f, "link: +6 dB in and -6 dB out cancel");
+    }
+
+    // 5. bypass is the (delayed) input
+    {
+        auto p = make();
+        setParam (*p, "os", 2); setParam (*p, "gainIn", 12.0f); setParam (*p, "ceiling", -12.0f); setParam (*p, "bypass", 1.0f);
+        const int lat = latencyAfterWarmup (*p);
+        const auto out = run (*p, 24000, [] (long t) { return sine (t, 0.7f); });
+        float err = 0.0f;
+        for (size_t i = 4000; i < out.size(); ++i) err = juce::jmax (err, std::abs (out[i] - sine ((long) i - lat, 0.7f)));
+        check (err < 0.002f, "bypass passes the input untouched (aligned)");
+    }
+
+    // 6. no clicks when the settings move (a sweep of input gain and ceiling must not jump)
+    {
+        auto p = make();
+        setParam (*p, "os", 1);
+        float worst = 0.0f, prev = 0.0f;
+        juce::AudioBuffer<float> buf (2, 128);
+        juce::MidiBuffer midi;
+        long t = 0;
+        for (int b = 0; b < 400; ++b)
+        {
+            setParam (*p, "gainIn", -12.0f + 24.0f * (float) (b % 100) / 100.0f);
+            setParam (*p, "ceiling", -18.0f + 12.0f * (float) (b % 50) / 50.0f);
+            for (int i = 0; i < 128; ++i, ++t) { const float v = sine (t, 0.5f, 100.0); buf.setSample (0, i, v); buf.setSample (1, i, v); }
+            p->processBlock (buf, midi);
+            for (int i = 0; i < 128; ++i)
+            {
+                const float v = buf.getSample (0, i);
+                if (b > 20) worst = juce::jmax (worst, std::abs (v - prev));
+                prev = v;
+            }
+        }
+        check (worst < 0.15f, "no jumps while gain and ceiling move (largest step " + juce::String (worst, 3) + ")");
+    }
+
+    // 7. different block sizes and a block larger than prepared give the same sound
+    {
+        auto a = make (48000.0, 512), b = make (48000.0, 256);
+        setParam (*a, "os", 2); setParam (*b, "os", 2);
+        const auto o1 = run (*a, 24000, [] (long t) { return sine (t, 0.8f); }, 512);
+        const auto o2 = run (*b, 24000, [] (long t) { return sine (t, 0.8f); }, 1024);   // 1024 > prepared 256
+        float d = 0.0f; for (size_t i = 3000; i < o1.size(); ++i) d = juce::jmax (d, std::abs (o1[i] - o2[i]));
+        check (d < 0.01f, "block sizes do not change the sound");
+    }
+
+    // 8. the editor builds and draws for every curve and oversampling
+    {
+        auto p = make();
+        run (*p, 24000, [] (long t) { return sine (t, 0.8f); });
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
+        ed->setVisible (true);
+        bool ok = true;
+        for (int type = 0; type < 6; ++type)
+            for (int os = 0; os < 4; ++os)
+            {
+                setParam (*p, "type", (float) type); setParam (*p, "os", (float) os);
+                static_cast<KlipEditor*> (ed.get())->refreshForTest();
+                ok = ok && ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f).isValid();
+            }
+        check (ok, "editor renders for every curve and oversampling");
+    }
+
+    // 9. bar-synced view: a step in the middle of the bar lands in the middle of the picture
+    {
+        auto p = make();
+        setParam (*p, "os", 0); setParam (*p, "type", 0); setParam (*p, "ceiling", 0.0f); setParam (*p, "view", 6);   // 1 bar = 2 s at 120 bpm
+        run (*p, 96000, [] (long t) { return t < 48000 ? 0.0f : 0.5f; });
+        float left = 0.0f, right = 1.0f, preRight = 1.0f;
+        for (int i = 20; i < 620; ++i) left = juce::jmax (left, std::abs (p->data.colMax[1][i].load()), std::abs (p->data.colMin[1][i].load()));
+        for (int i = 660; i < 1260; ++i) { right = juce::jmin (right, p->data.colMin[1][i].load()); preRight = juce::jmin (preRight, p->data.colMin[0][i].load()); }
+        check (left < 0.001f && std::abs (right - 0.5f) < 0.001f && std::abs (preRight - 0.5f) < 0.001f, "bar view: the step shows up at half of the bar, before and after");
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
+        ed->setVisible (true);
+        bool ok = true;
+        for (int v = 0; v < 9; ++v) { setParam (*p, "view", (float) v); static_cast<KlipEditor*> (ed.get())->refreshForTest(); ok = ok && ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f).isValid(); }
+        check (ok, "editor renders for every view window (ms and bars)");
+    }
+
+    std::printf (fails == 0 ? "ALL OK\n" : "FAILURES: %d\n", fails);
+    return fails == 0 ? 0 : 1;
+}

@@ -1,0 +1,11 @@
+*.cer
+*.key
+*.p12
+*.pem
+.DS_Store
+build/
+dist/
+mockups/
+out/
+skin.png
+stage/
