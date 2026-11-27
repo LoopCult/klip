@@ -61,6 +61,7 @@ static int snapshot (const juce::File& file, int width, int view = 2)
     long t0 = 0;
     auto gen = [&t0] (long t) { return sine (t + t0, 0.55f, 55.0) + sine (t + t0, 0.2f, 110.0); };
     run (*p, 48000 * 10, gen); t0 += 48000 * 10;
+    if (auto* h = std::getenv ("HEAD")) setParam (*p, "headroom", (float) std::atoi (h));
     std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
     ed->setVisible (true);
     if (width > 0) ed->setSize (width, juce::roundToInt ((float) width * 462.0f / 860.0f));

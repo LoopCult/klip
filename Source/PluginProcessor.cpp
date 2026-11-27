@@ -17,7 +17,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout KlipProcessor::createLayout(
     l.add (std::make_unique<AudioParameterChoice> (ParameterID { "os", 1 }, "Oversampling", StringArray { "Off", "2x", "4x", "8x" }, 0));
     l.add (std::make_unique<AudioParameterFloat> (ParameterID { "mix", 1 }, "Mix", NormalisableRange<float> (0.0f, 100.0f, 1.0f), 100.0f, AudioParameterFloatAttributes().withLabel ("%")));
     l.add (std::make_unique<AudioParameterBool> (ParameterID { "bypass", 1 }, "Bypass", false));
-    l.add (std::make_unique<AudioParameterChoice> (ParameterID { "view", 1 }, "View", StringArray { "10 ms", "25 ms", "50 ms", "100 ms", "1/4 bar", "1/2 bar", "1 bar", "2 bars", "4 bars" }, 2));
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { "view", 1 }, "View", StringArray { "10 ms", "25 ms", "50 ms", "100 ms", "1/4 bar", "1/2 bar", "1 bar", "2 bars", "4 bars" }, 4));
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { "headroom", 1 }, "Headroom", StringArray { "0 dB", "+3 dB", "+6 dB", "+9 dB", "+12 dB" }, 0));
     l.add (std::make_unique<AudioParameterBool> (ParameterID { "freeze", 1 }, "Freeze", false));
     return l;
 }

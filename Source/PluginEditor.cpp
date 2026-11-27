@@ -39,12 +39,13 @@ float interpolate (const float* xs, const float* ys, int n, float x)
 
 float toDb (float amp) { return 20.0f * std::log10 (juce::jmax (amp, 1.0e-6f)); }
 
-// scope amplitude axis: 0 at the centre line, 1 at the outer edge (0 dBFS)
-float scopePos (float amp)
+// Amplitude axis (same curve as the Arkitekt scope): 0 at the centre line, 1 at the outer edge. The edge is 0 dBFS
+// plus the headroom `hr` (0, 3 ... 12 dB), so peaks above full scale can be shown.
+float scopePos (float amp, float hr)
 {
-    static const float db[]  = { -60.0f, -36.0f, -24.0f, -18.0f, -12.0f, -6.0f, 0.0f };
-    static const float pos[] = { 0.0f, 0.07f, 0.12f, 0.167f, 0.34f, 0.594f, 1.0f };
-    return interpolate (db, pos, 7, toDb (amp));
+    static const float db[]  = { -60.0f, -36.0f, -24.0f, -18.0f, -12.0f, -6.0f, 0.0f, 3.0f, 6.0f, 9.0f, 12.0f };
+    static const float pos[] = { 0.0f, 0.07f, 0.12f, 0.167f, 0.34f, 0.594f, 1.0f, 1.2f, 1.4f, 1.6f, 1.8f };
+    return juce::jmin (1.0f, interpolate (db, pos, 11, toDb (amp)) / interpolate (db, pos, 11, hr));
 }
 
 // full strength for the first 55% of the width, then an eased fade to nothing at the right edge (same as Skop / Arkitekt)
@@ -66,7 +67,7 @@ juce::ColourGradient fadeGradient (juce::Colour colour, float x0, float x1)
     return grad;
 }
 
-float signedPos (float v) { return v < 0.0f ? -scopePos (-v) : scopePos (v); }
+float signedPos (float v, float hr) { return v < 0.0f ? -scopePos (-v, hr) : scopePos (v, hr); }
 
 // meter axis: 0 at the top (0 dBFS), 1 at the bottom (-inf)
 float meterFrac (float dB)
@@ -154,6 +155,7 @@ public:
         pView = proc.apvts.getRawParameterValue ("view");
         pCeil = proc.apvts.getRawParameterValue ("ceiling");
         pFreeze = proc.apvts.getRawParameterValue ("freeze");
+        pHead = proc.apvts.getRawParameterValue ("headroom");
         startTimerHz (30);
     }
 
@@ -216,24 +218,26 @@ public:
         }
 
         g.setFont (font (11.0f));
+        const float hr = 3.0f * (float) headIndex();
         for (int side = -1; side <= 1; side += 2)
-            for (float db : { 0.0f, -6.0f, -12.0f, -18.0f })
+            for (float db : { 12.0f, 9.0f, 6.0f, 3.0f, 0.0f, -6.0f, -12.0f, -18.0f })
             {
-                const float y = cy + (float) side * half * scopePos (std::pow (10.0f, db / 20.0f));
+                if (db > hr) continue;
+                const float y = cy + (float) side * half * scopePos (std::pow (10.0f, db / 20.0f), hr);
                 g.setGradientFill (fadeGradient (juce::Colour (0xff1f1f20), left, right));
                 g.fillRect (left, (float) (int) y, right - left, 1.0f);
                 g.setColour (cDim);
-                g.drawText (db == 0.0f ? "0" : juce::String ((int) db), 0, (int) y - 7, 34, 14, juce::Justification::centredRight);
+                g.drawText (db == 0.0f ? "0" : db > 0.0f ? "+" + juce::String ((int) db) : juce::String ((int) db), 0, (int) y - 7, 34, 14, juce::Justification::centredRight);
             }
         g.setColour (cDim);
         g.drawText (juce::String (juce::CharPointer_UTF8 ("-\xe2\x88\x9e")), 0, (int) cy - 7, 34, 14, juce::Justification::centredRight);
 
-        fillWave (g, preMn, preMx, cRed.withAlpha (0.55f), cy, half, left, right);      // what would have gone through
-        fillWave (g, postMn, postMx, cAccent, cy, half, left, right);                  // what does
+        fillWave (g, preMn, preMx, cRed.withAlpha (0.55f), cy, half, left, right, hr);      // what would have gone through
+        fillWave (g, postMn, postMx, cAccent, cy, half, left, right, hr);                  // what does
 
         // ceiling markers
         const float ceilAmp = std::pow (10.0f, pCeil->load() / 20.0f);
-        const float off = half * scopePos (ceilAmp);
+        const float off = half * scopePos (ceilAmp, hr);
         for (int s = -1; s <= 1; s += 2)
             for (float x = left; x < right; x += 8.0f)
             {
@@ -244,6 +248,44 @@ public:
         g.setGradientFill (fadeGradient (juce::Colour (0xffd8e2ea).withAlpha (0.9f), left, right));
         g.fillRect (left, (float) (int) cy, right - left, 1.0f);
 
+        drawHeadButtons (g);
+    }
+
+    // headroom buttons: "+" at the top, "-" at the bottom, 3 dB per click, up to +12 dB above full scale
+    juce::Rectangle<float> plusRect() const  { return { 3.0f, 3.0f, 17.0f, 15.0f }; }
+    juce::Rectangle<float> minusRect() const { return { 3.0f, (float) getHeight() - 23.0f, 17.0f, 15.0f }; }
+    int headIndex() const { return juce::jlimit (0, 4, juce::roundToInt (pHead->load())); }
+    void stepHead (int d)
+    {
+        const int n = juce::jlimit (0, 4, headIndex() + d);
+        if (auto* p = proc.apvts.getParameter ("headroom"))
+        {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (p->convertTo0to1 ((float) n));
+            p->endChangeGesture();
+        }
+    }
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (plusRect().expanded (3.0f).contains (e.position))       stepHead (1);
+        else if (minusRect().expanded (3.0f).contains (e.position)) stepHead (-1);
+
+    }
+    void drawHeadButtons (juce::Graphics& g) const
+    {
+        const int hi = headIndex();
+        for (int k = 0; k < 2; ++k)
+        {
+            const bool plus = k == 0;
+            const auto r = plus ? plusRect() : minusRect();
+            const bool enabled = plus ? hi < 4 : hi > 0;
+            g.setColour (juce::Colour (0xff4a4a4a).withAlpha (enabled ? 1.0f : 0.35f));
+            g.drawRoundedRectangle (r.reduced (0.5f), 3.0f, 1.0f);
+            g.setColour (cDim.withAlpha (enabled ? 1.0f : 0.4f));
+            const auto c = r.getCentre();
+            g.fillRect (c.x - 4.0f, c.y - 0.5f, 8.0f, 1.0f);
+            if (plus) g.fillRect (c.x - 0.5f, c.y - 4.0f, 1.0f, 8.0f);
+        }
     }
 
 private:
@@ -258,13 +300,13 @@ private:
         }
     }
 
-    static void fillWave (juce::Graphics& g, const float* mn, const float* mx, juce::Colour colour, float cy, float half, float left, float right)
+    static void fillWave (juce::Graphics& g, const float* mn, const float* mx, juce::Colour colour, float cy, float half, float left, float right, float hr)
     {
         const int n = klip::numCols;
         const float dx = (right - left) / (float) n;
         auto edge = [&] (juce::Path& path, const float* v, bool forward, bool first)
         {
-            auto at = [&] (int k) { const int i = forward ? k : n - 1 - k; return juce::Point<float> (left + dx * ((float) i + 0.5f), cy - half * signedPos (v[i])); };
+            auto at = [&] (int k) { const int i = forward ? k : n - 1 - k; return juce::Point<float> (left + dx * ((float) i + 0.5f), cy - half * signedPos (v[i], hr)); };
             if (first) path.startNewSubPath (at (0)); else path.lineTo (at (0));
             for (int k = 1; k < n - 1; ++k) { const auto p = at (k), q = at (k + 1); path.quadraticTo (p, (p + q) * 0.5f); }
             path.lineTo (at (n - 1));
@@ -280,7 +322,7 @@ private:
     void timerCallback() override { refresh(); }
 
     KlipProcessor& proc;
-    std::atomic<float> *pView, *pCeil, *pFreeze;
+    std::atomic<float> *pView, *pCeil, *pFreeze, *pHead;
     float preMn[klip::numCols] {}, preMx[klip::numCols] {}, postMn[klip::numCols] {}, postMx[klip::numCols] {};
 };
 
