@@ -23,6 +23,8 @@ private:
     using ButtonAtt = juce::AudioProcessorValueTreeState::ButtonAttachment;
 
     void syncLink();
+    bool linkOn = false;
+    float inVal = 0.0f;
 
     KlipProcessor& proc;
     std::unique_ptr<KlipLook> look;

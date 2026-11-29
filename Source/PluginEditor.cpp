@@ -613,8 +613,10 @@ KlipEditor::KlipEditor (KlipProcessor& p)
     bypassAtt = std::make_unique<ButtonAtt> (st, "bypass", bypassBtn);
 
     // Link: the output follows the input in the opposite direction, and its knob is locked
-    inAtt = std::make_unique<juce::ParameterAttachment> (*st.getParameter ("gainIn"), [this] (float) { syncLink(); });
-    linkAtt = std::make_unique<juce::ParameterAttachment> (*st.getParameter ("link"), [this] (float) { syncLink(); });
+    inAtt = std::make_unique<juce::ParameterAttachment> (*st.getParameter ("gainIn"), [this] (float v) { inVal = v; syncLink(); });
+    linkAtt = std::make_unique<juce::ParameterAttachment> (*st.getParameter ("link"), [this] (float v) { linkOn = v > 0.5f; syncLink(); });
+    linkOn = st.getRawParameterValue ("link")->load() > 0.5f;
+    inVal = st.getRawParameterValue ("gainIn")->load();
     syncLink();
 
     const int startW = juce::jlimit (430, 1720, proc.editorWidth.load());
@@ -634,11 +636,13 @@ KlipEditor::~KlipEditor()
 void KlipEditor::syncLink()
 {
     auto& st = proc.apvts;
-    const bool linked = st.getRawParameterValue ("link")->load() > 0.5f;
+    // linkOn comes from the value the attachment reports: some hosts update the raw value only after the callback, which left
+    // the Output knob locked until the Input was moved
+    const bool linked = linkOn;
     if (linked)
     {
         auto* o = st.getParameter ("gainOut");
-        const float target = -st.getRawParameterValue ("gainIn")->load();
+        const float target = -inVal;
         if (std::abs (o->convertFrom0to1 (o->getValue()) - target) > 0.05f)
             o->setValueNotifyingHost (o->convertTo0to1 (target));
     }
