@@ -7,7 +7,7 @@
 // Shared between the audio thread (writes) and the editor (reads); lock free.
 namespace klip
 {
-constexpr int numCols = 1280;                     // columns of the picture
+constexpr int numCols = 1920;                     // columns of the picture
 constexpr int ringSize = 1 << 16;                 // ~1.3 s at 48 kHz
 constexpr uint32_t ringMask = (uint32_t) ringSize - 1u;
 

@@ -175,7 +175,6 @@ public:
         }
         else
             klip::buildColumns (proc.data, KlipProcessor::viewMs[vi], preMn, preMx, postMn, postMx);
-        smooth (preMn); smooth (preMx); smooth (postMn); smooth (postMx);
         repaint();
     }
 
@@ -289,31 +288,37 @@ public:
     }
 
 private:
-    static void smooth (float* a)
-    {
-        for (int pass = 0; pass < 2; ++pass)
-        {
-            float tmp[klip::numCols];
-            for (int i = 0; i < klip::numCols; ++i)
-                tmp[i] = 0.25f * a[juce::jmax (0, i - 1)] + 0.5f * a[i] + 0.25f * a[juce::jmin (klip::numCols - 1, i + 1)];
-            std::copy (tmp, tmp + klip::numCols, a);
-        }
-    }
-
+    // Skop's drawing: one min/max pair per half pixel (peaks are kept exactly, like a DAW waveform), so flat clipped tops stay flat.
     static void fillWave (juce::Graphics& g, const float* mn, const float* mx, juce::Colour colour, float cy, float half, float left, float right, float hr)
     {
-        const int n = klip::numCols;
+        const int n = juce::jlimit (64, klip::numCols, (int) std::ceil ((right - left) * 2.0f));
         const float dx = (right - left) / (float) n;
-        auto edge = [&] (juce::Path& path, const float* v, bool forward, bool first)
+        auto yOf = [&] (float v) { return cy - half * signedPos (v, hr); };
+
+        std::vector<float> hi ((size_t) n), lo ((size_t) n);
+        for (int i = 0; i < n; ++i)
         {
-            auto at = [&] (int k) { const int i = forward ? k : n - 1 - k; return juce::Point<float> (left + dx * ((float) i + 0.5f), cy - half * signedPos (v[i], hr)); };
-            if (first) path.startNewSubPath (at (0)); else path.lineTo (at (0));
-            for (int k = 1; k < n - 1; ++k) { const auto p = at (k), q = at (k + 1); path.quadraticTo (p, (p + q) * 0.5f); }
-            path.lineTo (at (n - 1));
-        };
+            const int a = i * klip::numCols / n, b = juce::jmax (a + 1, (i + 1) * klip::numCols / n);
+            float mxv = mx[a], mnv = mn[a];
+            for (int k = a + 1; k < b; ++k) { mxv = juce::jmax (mxv, mx[k]); mnv = juce::jmin (mnv, mn[k]); }
+            hi[(size_t) i] = mxv; lo[(size_t) i] = mnv;
+        }
+        // join neighbouring pixels so a fast wave fills solid instead of leaving gaps at the zero crossings
+        { auto h = hi; auto l = lo;
+          for (int i = 1; i < n; ++i) { hi[(size_t) i] = juce::jmax (hi[(size_t) i], h[(size_t) i - 1]); lo[(size_t) i] = juce::jmin (lo[(size_t) i], l[(size_t) i - 1]); } }
+
         juce::Path path;
-        edge (path, mx, true, true);
-        edge (path, mn, false, false);
+        path.startNewSubPath (left, yOf (hi[0]));
+        for (int i = 0; i < n; ++i)
+        {
+            path.lineTo (left + dx * (float) i, yOf (hi[(size_t) i]));
+            path.lineTo (left + dx * (float) (i + 1), yOf (hi[(size_t) i]));
+        }
+        for (int i = n - 1; i >= 0; --i)
+        {
+            path.lineTo (left + dx * (float) (i + 1), yOf (lo[(size_t) i]));
+            path.lineTo (left + dx * (float) i, yOf (lo[(size_t) i]));
+        }
         path.closeSubPath();
         g.setGradientFill (fadeGradient (colour, left, right));
         g.fillPath (path);

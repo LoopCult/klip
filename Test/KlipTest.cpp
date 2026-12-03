@@ -199,8 +199,8 @@ int main (int argc, char** argv)
         setParam (*p, "os", 0); setParam (*p, "type", 0); setParam (*p, "ceiling", 0.0f); setParam (*p, "view", 6);   // 1 bar = 2 s at 120 bpm
         run (*p, 96000, [] (long t) { return t < 48000 ? 0.0f : 0.5f; });
         float left = 0.0f, right = 1.0f, preRight = 1.0f;
-        for (int i = 20; i < 620; ++i) left = juce::jmax (left, std::abs (p->data.colMax[1][i].load()), std::abs (p->data.colMin[1][i].load()));
-        for (int i = 660; i < 1260; ++i) { right = juce::jmin (right, p->data.colMin[1][i].load()); preRight = juce::jmin (preRight, p->data.colMin[0][i].load()); }
+        for (int i = 30; i < 930; ++i) left = juce::jmax (left, std::abs (p->data.colMax[1][i].load()), std::abs (p->data.colMin[1][i].load()));
+        for (int i = 990; i < 1890; ++i) { right = juce::jmin (right, p->data.colMin[1][i].load()); preRight = juce::jmin (preRight, p->data.colMin[0][i].load()); }
         check (left < 0.001f && std::abs (right - 0.5f) < 0.001f && std::abs (preRight - 0.5f) < 0.001f, "bar view: the step shows up at half of the bar, before and after");
         std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
         ed->setVisible (true);
