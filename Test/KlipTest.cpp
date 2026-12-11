@@ -1,5 +1,6 @@
 #include "../Source/PluginProcessor.h"
 #include "../Source/PluginEditor.h"
+#include <juce_audio_formats/juce_audio_formats.h>
 #include <cstdio>
 
 using Proc = std::unique_ptr<KlipProcessor>;
@@ -75,9 +76,61 @@ static int snapshot (const juce::File& file, int width, int view = 2)
     return ok ? 0 : 1;
 }
 
+// LOOP=file.wav BPM=174 GAIN=9 CEIL=-6 TYPE=0..5 OS=0..3 MIX=100 VIEW=0..8 STOP=seconds: the picture of a real loop played in time with a host
+static int snapshotLoop (const juce::File& file, int width)
+{
+    juce::AudioFormatManager fm; fm.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (juce::File (std::getenv ("LOOP"))));
+    if (rd == nullptr) { std::printf ("cannot read the loop\n"); return 1; }
+    juce::AudioBuffer<float> loop (2, (int) rd->lengthInSamples);
+    rd->read (&loop, 0, (int) rd->lengthInSamples, 0, true, true);
+    if (rd->numChannels < 2) loop.copyFrom (1, 0, loop, 0, 0, loop.getNumSamples());
+    const double sr = rd->sampleRate;
+    struct Head : juce::AudioPlayHead
+    {
+        double bpm = 120.0, ppq = 0.0;
+        juce::Optional<PositionInfo> getPosition() const override
+        {
+            PositionInfo i; i.setBpm (bpm); i.setPpqPosition (ppq); i.setIsPlaying (true);
+            i.setTimeSignature (juce::AudioPlayHead::TimeSignature { 4, 4 });
+            return i;
+        }
+    } head;
+    if (auto* b = std::getenv ("BPM")) head.bpm = std::atof (b);
+    auto p = make (sr);
+    auto env = [] (const char* name, float def) { auto* v = std::getenv (name); return v != nullptr ? (float) std::atof (v) : def; };
+    setParam (*p, "gainIn", env ("GAIN", 9.0f)); setParam (*p, "ceiling", env ("CEIL", -6.0f)); setParam (*p, "type", env ("TYPE", 1.0f));
+    setParam (*p, "os", env ("OS", 0.0f)); setParam (*p, "mix", env ("MIX", 100.0f)); setParam (*p, "view", env ("VIEW", 6.0f));
+    if (auto* h = std::getenv ("HEAD")) setParam (*p, "headroom", (float) std::atoi (h));
+    p->setPlayHead (&head);
+    std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
+    ed->setVisible (true);
+    if (width > 0) ed->setSize (width, juce::roundToInt ((float) width * 462.0f / 860.0f));
+    const int total = juce::jmin (loop.getNumSamples(), (int) (env ("STOP", 1.0e6f) * (float) sr)) / 512 * 512;
+    juce::AudioBuffer<float> buf (2, 512);
+    juce::MidiBuffer midi;
+    for (int pos = 0; pos < total; pos += 512)
+    {
+        for (int ch = 0; ch < 2; ++ch) buf.copyFrom (ch, 0, loop, ch, pos, 512);
+        head.ppq = (double) pos / sr * head.bpm / 60.0;
+        p->processBlock (buf, midi);
+        if (pos > total - 512 * 40) static_cast<KlipEditor*> (ed.get())->refreshForTest();
+    }
+    static_cast<KlipEditor*> (ed.get())->refreshForTest();
+    auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 2.0f);
+    juce::FileOutputStream os (file);
+    os.setPosition (0); os.truncate();
+    const bool ok = os.openedOk() && juce::PNGImageFormat().writeImageToStream (img, os);
+    std::printf ("snapshot %s: %s (%d x %d)\n", file.getFullPathName().toRawUTF8(), ok ? "written" : "FAILED", img.getWidth(), img.getHeight());
+    ed.reset();
+    return ok ? 0 : 1;
+}
+
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI gui;
+    if (argc > 2 && juce::String (argv[1]) == "--snapshot" && std::getenv ("LOOP") != nullptr)
+        return snapshotLoop (juce::File (argv[2]), argc > 3 ? juce::String (argv[3]).getIntValue() : 0);
     if (argc > 2 && juce::String (argv[1]) == "--snapshot")
         return snapshot (juce::File (argv[2]), argc > 3 ? juce::String (argv[3]).getIntValue() : 0, argc > 4 ? juce::String (argv[4]).getIntValue() : 2);
 
