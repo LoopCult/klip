@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.22)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version" FORCE)
 set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Build architectures" FORCE)
 
-project(Klip VERSION 1.0.3)
+project(Klip VERSION 1.1.0)
 
 set(CMAKE_CXX_STANDARD 17)
 
@@ -38,6 +38,7 @@ juce_add_plugin(Klip
 target_sources(Klip PRIVATE ${KLIP_SOURCES})
 
 target_compile_definitions(Klip PUBLIC
+    KLIP_VERSION="${PROJECT_VERSION}"
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0)
@@ -55,6 +56,7 @@ juce_add_console_app(KlipTest PRODUCT_NAME "KlipTest")
 set_target_properties(KlipTest PROPERTIES EXCLUDE_FROM_ALL TRUE)
 target_sources(KlipTest PRIVATE Test/KlipTest.cpp ${KLIP_SOURCES})
 target_compile_definitions(KlipTest PUBLIC
+    KLIP_VERSION="${PROJECT_VERSION}"
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_STANDALONE_APPLICATION=1

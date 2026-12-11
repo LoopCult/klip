@@ -39,6 +39,17 @@ KlipProcessor::KlipProcessor()
     pView = apvts.getRawParameterValue ("view");
 }
 
+void KlipProcessor::resetAllToDefaults()
+{
+    for (auto* prm : getParameters())
+        if (auto* p = dynamic_cast<juce::RangedAudioParameter*> (prm))
+        {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (p->getDefaultValue());
+            p->endChangeGesture();
+        }
+}
+
 bool KlipProcessor::isBusesLayoutSupported (const BusesLayout& l) const
 {
     const auto in = l.getMainInputChannelSet(), out = l.getMainOutputChannelSet();

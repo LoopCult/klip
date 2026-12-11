@@ -7,6 +7,7 @@ class MeterView;
 class SegmentedChoice;
 class StepChoice;
 class LinkBracket;
+class ValueEdit;
 
 class KlipEditor : public juce::AudioProcessorEditor
 {
@@ -40,10 +41,11 @@ private:
     static constexpr int numKnobs = 4;                  // input, output, ceiling, mix
     juce::Slider knob[numKnobs];
     std::unique_ptr<SliderAtt> knobAtt[numKnobs];
+    std::unique_ptr<ValueEdit> valueEdit[numKnobs];       // double-click the number under a knob to type an exact value
     juce::Rectangle<int> meterPanel, block;
     static constexpr int knobX[numKnobs] = { 88, 196, 320, 428 };
 
-    juce::ToggleButton bypassBtn, freezeBtn;
+    juce::ToggleButton bypassBtn, freezeBtn, initBtn;
     std::unique_ptr<ButtonAtt> bypassAtt, freezeAtt;
     juce::Image logo;
 

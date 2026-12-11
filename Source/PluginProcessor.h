@@ -35,6 +35,8 @@ public:
     static constexpr double viewMs[4] = { 10.0, 25.0, 50.0, 100.0 };            // view choices 0..3
     static constexpr double barFractions[5] = { 0.25, 0.5, 1.0, 2.0, 4.0 };      // view choices 4..8, in bars
 
+    void resetAllToDefaults();                             // the Init button: every parameter back to its default
+
     float takeMeter (int i) { return data.meter[i].exchange (0.0f, std::memory_order_relaxed); }
 
     juce::AudioProcessorValueTreeState apvts;

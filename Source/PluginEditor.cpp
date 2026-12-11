@@ -557,6 +557,61 @@ private:
     juce::ParameterAttachment att;
 };
 
+// Double-click the number under a knob and type an exact value ("-3.1", "-3,1 dB", "50 %"): Return sets it, Esc cancels.
+class ValueEdit : public juce::Component
+{
+public:
+    explicit ValueEdit (juce::Slider& s) : slider (s)
+    {
+        edit.setJustification (juce::Justification::centred);
+        edit.setFont (font (13.0f, true));
+        edit.setColour (juce::TextEditor::backgroundColourId, cBg);
+        edit.setColour (juce::TextEditor::textColourId, cAccent);
+        edit.setColour (juce::TextEditor::outlineColourId, cAccent);
+        edit.setColour (juce::TextEditor::focusedOutlineColourId, cAccent);
+        edit.setColour (juce::CaretComponent::caretColourId, cAccent);
+        edit.setColour (juce::TextEditor::highlightColourId, cAccent.withAlpha (0.3f));
+        edit.setIndents (2, 1);
+        edit.setInputRestrictions (10, "0123456789.,-+dBb% ");
+        edit.onReturnKey = [this] { commit(); };
+        edit.onEscapeKey = [this] { stop(); };
+        edit.onFocusLost = [this] { if (editing) commit(); };
+        edit.setVisible (false);
+        addChildComponent (edit);
+    }
+
+    void resized() override { edit.setBounds (getLocalBounds()); }
+
+    void mouseDoubleClick (const juce::MouseEvent&) override
+    {
+        if (! slider.isEnabled()) return;                       // the Output knob is locked while Link is on
+        editing = true;
+        edit.setText (juce::String (slider.getValue(), 1), false);
+        edit.setVisible (true);
+        edit.grabKeyboardFocus();
+        edit.selectAll();
+    }
+
+private:
+    void commit()
+    {
+        auto t = edit.getText().trim().replace (",", ".").replace ("dB", "").replace ("db", "").replace ("%", "").trim();
+        if (t.containsAnyOf ("0123456789"))
+            slider.setValue (juce::jlimit (slider.getMinimum(), slider.getMaximum(), t.getDoubleValue()), juce::sendNotificationSync);
+        stop();
+    }
+    void stop()
+    {
+        editing = false;
+        edit.setVisible (false);
+        getParentComponent()->repaint();
+    }
+
+    juce::Slider& slider;
+    juce::TextEditor edit;
+    bool editing = false;
+};
+
 class LogoLink : public juce::Component
 {
 public:
@@ -597,6 +652,8 @@ KlipEditor::KlipEditor (KlipProcessor& p)
         s.onValueChange = [this] { repaint(); };
         addAndMakeVisible (s);
         knobAtt[i] = std::make_unique<SliderAtt> (st, ids[i], s);
+        valueEdit[i] = std::make_unique<ValueEdit> (s);
+        addAndMakeVisible (*valueEdit[i]);
     }
 
     viewSel = std::make_unique<StepChoice> (*st.getParameter ("view"));
@@ -613,6 +670,11 @@ KlipEditor::KlipEditor (KlipProcessor& p)
     freezeBtn.setMouseCursor (juce::MouseCursor::PointingHandCursor);
     addAndMakeVisible (freezeBtn);
     freezeAtt = std::make_unique<ButtonAtt> (st, "freeze", freezeBtn);
+    initBtn.setButtonText ("Init");
+    initBtn.setClickingTogglesState (false);                    // a plain push button, no state
+    initBtn.setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    initBtn.onClick = [this] { proc.resetAllToDefaults(); };
+    addAndMakeVisible (initBtn);
     bypassBtn.setMouseCursor (juce::MouseCursor::PointingHandCursor);
     addAndMakeVisible (bypassBtn);
     bypassAtt = std::make_unique<ButtonAtt> (st, "bypass", bypassBtn);
@@ -677,18 +739,23 @@ void KlipEditor::resized()
     block = { margin, barY + barH + 6, 686, H - margin - (barY + barH + 6) };
     const int cy = block.getY() + 62;
     for (int i = 0; i < numKnobs; ++i)
+    {
         knob[i].setBounds (knobX[i] - 29, cy - 29, 58, 58);
+        valueEdit[i]->setBounds (knobX[i] - 45, cy + 29, 90, 16);     // where the number is drawn
+    }
     linkBracket->setBounds (knobX[0] + 29, cy - 12, knobX[1] - knobX[0] - 58, 24);
     osSel->setBounds (512, cy - 31, 150, 62);
 
     bypassBtn.setBounds (W - 16 - 78, 8, 78, 22);
+    initBtn.setBounds (W - 16 - 78 - 6 - 62, 8, 62, 22);
     logoLink->setBounds (8, 3, 38, 32);
 
     if (getWidth() > 0)
         proc.editorWidth = getWidth();
     const auto scaleT = juce::AffineTransform::scale ((float) getWidth() / (float) W);
-    std::vector<juce::Component*> kids { scope.get(), meters.get(), viewSel.get(), typeSel.get(), osSel.get(), linkBracket.get(), &bypassBtn, &freezeBtn, logoLink.get() };
+    std::vector<juce::Component*> kids { scope.get(), meters.get(), viewSel.get(), typeSel.get(), osSel.get(), linkBracket.get(), &bypassBtn, &initBtn, &freezeBtn, logoLink.get() };
     for (auto& k : knob) kids.push_back (&k);
+    for (auto& v : valueEdit) kids.push_back (v.get());
     for (auto* c : kids) c->setTransform (scaleT);
 }
 
@@ -709,6 +776,13 @@ void KlipEditor::paint (juce::Graphics& g)
     g.setColour (cText);
     g.setFont (font (19.0f, true));
     g.drawText ("Klip", 48, 0, 200, headerH, juce::Justification::centredLeft);
+
+    // the version, quiet next to the name, so people can tell which one is installed (it comes from project(... VERSION ...) in CMake)
+    juce::GlyphArrangement ga;
+    ga.addLineOfText (font (19.0f, true), "Klip", 0.0f, 0.0f);
+    g.setColour (cDim);
+    g.setFont (font (11.0f));
+    g.drawText ("v" KLIP_VERSION, 48 + juce::roundToInt (ga.getBoundingBox (0, -1, true).getWidth()) + 8, 3, 80, headerH, juce::Justification::centredLeft);
 
     // meter panel and the combined knob block
     for (auto r : { meterPanel, block })

@@ -209,6 +209,58 @@ int main (int argc, char** argv)
         check (ok, "editor renders for every view window (ms and bars)");
     }
 
+    // Init: every parameter back to its default, also when Link was on; the version is built in
+    {
+        auto pHeap = std::make_unique<KlipProcessor>(); auto& p = *pHeap; p.prepareToPlay (48000.0, 512);
+        setParam (p, "gainIn", 9.0f); setParam (p, "ceiling", -6.0f); setParam (p, "type", 3); setParam (p, "os", 2); setParam (p, "mix", 40.0f);
+        setParam (p, "link", 1.0f); setParam (p, "bypass", 1.0f); setParam (p, "view", 7);
+        p.resetAllToDefaults();
+        bool ok = true;
+        for (auto* prm : p.getParameters())
+            if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (prm))
+                ok = ok && std::abs (rp->getValue() - rp->getDefaultValue()) < 1.0e-4f;
+        check (ok, "Init resets every parameter to its default");
+        check (juce::String (KLIP_VERSION).isNotEmpty(), "the version string is built in");
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+        ed->setVisible (true);
+        check (ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f).isValid(), "editor with the Init button and the version draws");
+    }
+
+    // double-click on the number under a knob: type an exact value
+    {
+        auto pHeap = std::make_unique<KlipProcessor>(); auto& p = *pHeap; p.prepareToPlay (48000.0, 512);
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+        ed->setVisible (true);
+        auto typeInto = [&] (int x, const char* text, bool escape)
+        {
+            for (auto* c : ed->getChildren())
+                if (c->getX() == x && c->getWidth() == 90 && c->getHeight() == 16)
+                {
+                    const auto now = juce::Time::getCurrentTime();
+                    const juce::Point<float> pos (10.0f, 5.0f);
+                    juce::MouseEvent e (juce::Desktop::getInstance().getMainMouseSource(), pos, juce::ModifierKeys(), 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, c, c, now, pos, now, 2, false);
+                    c->mouseDoubleClick (e);
+                    if (auto* te = dynamic_cast<juce::TextEditor*> (c->getChildComponent (0)))
+                    {
+                        te->setText (text, false);
+                        if (escape) te->onEscapeKey(); else te->onReturnKey();
+                        return true;
+                    }
+                }
+            return false;
+        };
+        const bool a = typeInto (275, "-3,1 dB", false);          // Ceiling
+        const float ceil1 = p.apvts.getRawParameterValue ("ceiling")->load();
+        const bool b = typeInto (383, "50 %", false);             // Mix
+        const float mix1 = p.apvts.getRawParameterValue ("mix")->load();
+        const bool c2 = typeInto (275, "-20", true);              // Esc cancels
+        const float ceil2 = p.apvts.getRawParameterValue ("ceiling")->load();
+        const bool d = typeInto (43, "99", false);                // Input is limited to +24 dB
+        const float in1 = p.apvts.getRawParameterValue ("gainIn")->load();
+        check (a && b && c2 && d && std::abs (ceil1 + 3.1f) < 0.01f && std::abs (mix1 - 50.0f) < 0.01f && std::abs (ceil2 + 3.1f) < 0.01f && std::abs (in1 - 24.0f) < 0.01f,
+               "double-click on a knob value: typed numbers set the parameter (dB and % are accepted), Esc cancels, the range is kept");
+    }
+
     std::printf (fails == 0 ? "ALL OK\n" : "FAILURES: %d\n", fails);
     return fails == 0 ? 0 : 1;
 }
