@@ -126,9 +126,115 @@ static int snapshotLoop (const juce::File& file, int width)
     return ok ? 0 : 1;
 }
 
+// FRAMES=dir (with LOOP, BPM, FPS and the same settings as snapshotLoop): one picture per video frame.
+// SCRIPT="2.5:type=2;5:gainIn=8;1-4:ceiling=-2>-12" changes parameters at a time or ramps them between two times.
+// RESIZE=seconds pulls the window smaller and back (100 % to 30 %) on a dark canvas with a pointer on the corner.
+static int framesLoop (const char* dirName)
+{
+    juce::AudioFormatManager fm; fm.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (juce::File (std::getenv ("LOOP"))));
+    if (rd == nullptr) { std::printf ("cannot read the loop\n"); return 1; }
+    juce::AudioBuffer<float> loop (2, (int) rd->lengthInSamples);
+    rd->read (&loop, 0, (int) rd->lengthInSamples, 0, true, true);
+    if (rd->numChannels < 2) loop.copyFrom (1, 0, loop, 0, 0, loop.getNumSamples());
+    const double sr = rd->sampleRate;
+    struct Head : juce::AudioPlayHead
+    {
+        double bpm = 120.0, ppq = 0.0;
+        juce::Optional<PositionInfo> getPosition() const override
+        {
+            PositionInfo i; i.setBpm (bpm); i.setPpqPosition (ppq); i.setIsPlaying (true);
+            i.setTimeSignature (juce::AudioPlayHead::TimeSignature { 4, 4 });
+            return i;
+        }
+    } head;
+    if (auto* b = std::getenv ("BPM")) head.bpm = std::atof (b);
+    auto p = make (sr);
+    auto env = [] (const char* name, float def) { auto* v = std::getenv (name); return v != nullptr ? (float) std::atof (v) : def; };
+    setParam (*p, "gainIn", env ("GAIN", 9.0f)); setParam (*p, "ceiling", env ("CEIL", -6.0f)); setParam (*p, "type", env ("TYPE", 1.0f));
+    setParam (*p, "os", env ("OS", 0.0f)); setParam (*p, "mix", env ("MIX", 100.0f)); setParam (*p, "view", env ("VIEW", 6.0f));
+    p->setPlayHead (&head);
+    std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
+    ed->setVisible (true);
+
+    struct Step { double t0, t1; juce::String id; float v0, v1; };
+    std::vector<Step> script;
+    if (auto* sc = std::getenv ("SCRIPT"))
+    {
+        juce::StringArray items; items.addTokens (sc, ";", "");
+        for (auto& it : items)
+        {
+            const auto when = it.upToFirstOccurrenceOf (":", false, false);
+            const auto rest = it.fromFirstOccurrenceOf (":", false, false);
+            const auto id = rest.upToFirstOccurrenceOf ("=", false, false);
+            const auto val = rest.fromFirstOccurrenceOf ("=", false, false);
+            Step st { when.upToFirstOccurrenceOf ("-", false, false).getDoubleValue(), -1.0, id, val.upToFirstOccurrenceOf (">", false, false).getFloatValue(), 0.0f };
+            if (when.contains ("-")) st.t1 = when.fromFirstOccurrenceOf ("-", false, false).getDoubleValue();
+            st.v1 = val.contains (">") ? val.fromFirstOccurrenceOf (">", false, false).getFloatValue() : st.v0;
+            script.push_back (st);
+        }
+    }
+    const int fps = std::getenv ("FPS") ? std::atoi (std::getenv ("FPS")) : 30;
+    const char* rz = std::getenv ("RESIZE");
+    const long total = loop.getNumSamples() / 512 * 512;
+    const long nFrames = (long) ((double) total / sr * fps);
+    juce::File dir (dirName); dir.createDirectory();
+    juce::AudioBuffer<float> buf (2, 512);
+    juce::MidiBuffer midi;
+    long pos = 0;
+    for (long k = 0; k < nFrames; ++k)
+    {
+        const double tt = (double) k / fps;
+        const long target = (long) (tt * sr);
+        for (; pos <= target && pos < total; pos += 512)
+        {
+            for (int ch = 0; ch < 2; ++ch) buf.copyFrom (ch, 0, loop, ch, (int) pos, 512);
+            head.ppq = (double) pos / sr * head.bpm / 60.0;
+            p->processBlock (buf, midi);
+        }
+        for (auto& st : script)
+        {
+            if (st.t1 < 0.0) { if (tt >= st.t0 && tt - st.t0 < 1.0 / fps) setParam (*p, st.id.toRawUTF8(), st.v0); }
+            else if (tt >= st.t0 && tt <= st.t1) setParam (*p, st.id.toRawUTF8(), st.v0 + (st.v1 - st.v0) * (float) ((tt - st.t0) / (st.t1 - st.t0)));
+        }
+        if (rz != nullptr)
+        {
+            const double sc = 0.65 + 0.35 * std::cos (2.0 * juce::MathConstants<double>::pi * tt / std::atof (rz));
+            ed->setSize (juce::roundToInt (860.0 * sc), juce::roundToInt (462.0 * sc));
+        }
+        static_cast<KlipEditor*> (ed.get())->refreshForTest();
+        auto frame = ed->createComponentSnapshot (ed->getLocalBounds(), true, 2.0f);
+        if (rz != nullptr)
+        {
+            const int mx = 40, my = 38;
+            juce::Image canvas (juce::Image::ARGB, 1800, 1000, true);
+            juce::Graphics cg (canvas);
+            cg.fillAll (juce::Colour (0xff111111));
+            cg.drawImageAt (frame, mx, my);
+            const float cx = (float) (mx + frame.getWidth()) - 10.0f, cy = (float) (my + frame.getHeight()) - 10.0f;
+            juce::Path arrow;
+            arrow.startNewSubPath (cx, cy);
+            arrow.lineTo (cx, cy + 36.0f); arrow.lineTo (cx + 9.0f, cy + 28.0f); arrow.lineTo (cx + 16.0f, cy + 43.0f);
+            arrow.lineTo (cx + 22.0f, cy + 40.0f); arrow.lineTo (cx + 15.0f, cy + 26.0f); arrow.lineTo (cx + 27.0f, cy + 26.0f);
+            arrow.closeSubPath();
+            cg.setColour (juce::Colours::white); cg.fillPath (arrow);
+            cg.setColour (juce::Colours::black); cg.strokePath (arrow, juce::PathStrokeType (2.0f));
+            frame = canvas;
+        }
+        juce::FileOutputStream fo (dir.getChildFile (juce::String::formatted ("f%05ld.png", k)));
+        fo.setPosition (0); fo.truncate();
+        juce::PNGImageFormat().writeImageToStream (frame, fo);
+    }
+    std::printf ("frames: %ld written to %s\n", nFrames, dirName);
+    ed.reset();
+    return 0;
+}
+
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI gui;
+    if (argc > 2 && juce::String (argv[1]) == "--snapshot" && std::getenv ("LOOP") != nullptr && std::getenv ("FRAMES") != nullptr)
+        return framesLoop (std::getenv ("FRAMES"));
     if (argc > 2 && juce::String (argv[1]) == "--snapshot" && std::getenv ("LOOP") != nullptr)
         return snapshotLoop (juce::File (argv[2]), argc > 3 ? juce::String (argv[3]).getIntValue() : 0);
     if (argc > 2 && juce::String (argv[1]) == "--snapshot")
